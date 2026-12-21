@@ -4,361 +4,273 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AWM Battle Online</title>
+<title>AWM Multiplayer</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <style>
 *{box-sizing:border-box}
-body{margin:0;overflow:hidden;background:#111;font-family:Arial}
-canvas{display:block}
-#menu{
- position:fixed;inset:0;z-index:5;background:linear-gradient(#101b29dd,#080b12ee);
- display:flex;justify-content:center;align-items:center;color:white;
-}
-.panel{
- width:min(390px,92%);padding:28px;background:#182638;
- border:2px solid #7895b2;border-radius:12px;text-align:center
-}
-h1{color:#ffca52;font-size:36px}
-input{
- width:100%;padding:13px;margin:7px 0;
- border:1px solid #7895b2;border-radius:5px;font-size:16px
-}
-button{
- padding:13px 22px;background:#c58b28;color:white;
- border:0;border-radius:5px;font-size:17px;font-weight:bold;cursor:pointer
-}
-#hud{position:fixed;inset:0;pointer-events:none;color:white;text-shadow:1px 2px black}
-#health{position:absolute;bottom:25px;left:25px;font-size:22px}
-#ammo{position:absolute;bottom:25px;right:25px;font-size:25px}
-#room{position:absolute;top:15px;left:15px}
-#cross{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);font-size:24px}
-#players{position:absolute;top:15px;right:15px;text-align:right}
-#notice{position:absolute;top:45%;width:100%;text-align:center;font-size:24px}
-#scope{
- display:none;position:absolute;inset:0;
- border:100px solid #000a;border-radius:50%;
- box-shadow:inset 0 0 0 2px white;
-}
-#status{font-size:13px;color:#c9d8e8;min-height:20px}
+body{margin:0;background:#101820;color:white;font-family:Arial;text-align:center}
+h1{color:#65d6ff}
+#menu{padding:25px}
+input,button{padding:12px;margin:5px;border:0;border-radius:7px}
+button{background:#1689bd;color:white;cursor:pointer}
+#game{display:none;margin:auto}
+canvas{background:#293d35;border:3px solid #aaa;max-width:100%;cursor:crosshair}
+#info{padding:10px}
 </style>
 </head>
 <body>
+<h1>🎯 AWM MULTIPLAYER</h1>
+
 <div id="menu">
- <div class="panel">
-  <h1>🎯 AWM BATTLE</h1>
-  <p>ONLINE MULTIPLAYER</p>
-  <input id="nickname" maxlength="16" placeholder="Tên người chơi">
-  <input id="room" maxlength="24" value="PHONG1" placeholder="Mã phòng">
-  <input id="url" placeholder="Supabase Project URL">
-  <input id="key" placeholder="Supabase anon/public key">
-  <button id="join">VÀO TRẬN</button>
-  <p id="status">Nhập cấu hình Supabase để kết nối.</p>
-  <small>WASD di chuyển · Chuột ngắm · Click bắn · Shift chạy · R nạp đạn</small>
- </div>
+  <h3>SNIPER BATTLE</h3>
+  <button onclick="createRoom()">TẠO PHÒNG</button>
+  <p>Mã phòng của bạn:</p>
+  <h2 id="room">---</h2>
+  <hr>
+  <input id="roomInput" placeholder="Nhập mã phòng">
+  <button onclick="joinRoom()">THAM GIA</button>
+  <p id="status">Đang chờ kết nối...</p>
 </div>
 
-<div id="hud">
- <div id="room">AWM BATTLE</div>
- <div id="players">Người chơi: 1</div>
- <div id="cross">+</div>
- <div id="scope"></div>
- <div id="health">❤️ 100 HP</div>
- <div id="ammo">🔫 5 / 5</div>
- <div id="notice"></div>
+<div id="game">
+  <div id="info">
+    ❤️ Máu: <span id="hp">100</span>
+    | 🎯 Điểm: <span id="score">0</span>
+    | 👥 Người chơi: <span id="count">1</span>
+  </div>
+  <canvas id="canvas" width="900" height="550"></canvas>
+  <p>WASD: Di chuyển | Chuột: Ngắm | Click: Bắn | R: Hồi sinh</p>
 </div>
 
-<script type="module">
-import * as THREE from
-'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
-import {createClient} from
-'https://esm.sh/@supabase/supabase-js@2';
+<script>
+const canvas=document.getElementById("canvas");
+const ctx=canvas.getContext("2d");
 
-const $=id=>document.getElementById(id);
-let db,channel,playing=false;
-let myId=crypto.randomUUID();
-let nickname='',room='',ammo=5,hp=100;
-let reloading=false,zoom=false;
-let lastShot=0,lastSync=0;
-let yaw=0,pitch=0,vy=0;
-const keys={};
-const remotes=new Map();
+let peer,connections={},players={};
+let myId=null,host=false,playing=false;
+let hp=100,score=0,lastShot=0;
+let keys={},mouse={x:450,y:275};
 
-const scene=new THREE.Scene();
-scene.background=new THREE.Color(0x9ab7c9);
-scene.fog=new THREE.Fog(0x9ab7c9,35,100);
+const player={
+ x:450,y:275,angle:0,speed:3,
+ color:"#38d9ff"
+};
 
-const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,200);
-camera.position.set(0,2,8);
-
-const renderer=new THREE.WebGLRenderer({antialias:true});
-renderer.setSize(innerWidth,innerHeight);
-renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
-document.body.appendChild(renderer.domElement);
-
-scene.add(new THREE.HemisphereLight(0xffffff,0x556677,2));
-const sun=new THREE.DirectionalLight(0xffffff,2);
-sun.position.set(10,30,10);
-scene.add(sun);
-
-function box(x,y,z,sx,sy,sz,color){
- const m=new THREE.Mesh(
-  new THREE.BoxGeometry(sx,sy,sz),
-  new THREE.MeshLambertMaterial({color})
- );
- m.position.set(x,y,z);
- scene.add(m);
- return m;
+function createRoom(){
+ host=true;
+ const id="awm-"+Math.random().toString(36).slice(2,8);
+ peer=new Peer(id);
+ peer.on("open",id=>{
+  myId=id;
+  document.getElementById("room").innerText=id;
+  startGame();
+ });
+ peer.on("connection",conn=>setupConnection(conn));
+ peer.on("error",e=>status("Lỗi: "+e.type));
 }
 
-// Bản đồ đấu súng
-box(0,-.5,0,60,1,60,0x657c54);
-for(let i=0;i<20;i++){
- const x=Math.random()*48-24;
- const z=Math.random()*48-24;
- box(x,1,z,3,2,3,0x858b91);
- box(x,2.2,z,3,.4,3,0x505b63);
-}
-for(let i=0;i<12;i++){
- const x=Math.random()*48-24,z=Math.random()*48-24;
- box(x,1.5,z,1,3,1,0x795334);
-}
-
-// Người chơi
-const playerBody=new THREE.Group();
-const body=new THREE.Mesh(
- new THREE.BoxGeometry(.65,1.25,.4),
- new THREE.MeshLambertMaterial({color:0x287ac2})
-);
-body.position.y=.7;
-playerBody.add(body);
-const head=new THREE.Mesh(
- new THREE.SphereGeometry(.23,12,10),
- new THREE.MeshLambertMaterial({color:0xe6b58b})
-);
-head.position.y=1.5;
-playerBody.add(head);
-scene.add(playerBody);
-
-const raycaster=new THREE.Raycaster();
-raycaster.far=90;
-
-function makeRemote(id,name){
- const g=new THREE.Group();
- const b=new THREE.Mesh(
-  new THREE.BoxGeometry(.65,1.25,.4),
-  new THREE.MeshLambertMaterial({color:0xb43a36})
- );
- b.position.y=.7;g.add(b);
- const h=new THREE.Mesh(
-  new THREE.SphereGeometry(.23,12,10),
-  new THREE.MeshLambertMaterial({color:0xe6b58b})
- );
- h.position.y=1.5;g.add(h);
- scene.add(g);
- remotes.set(id,{group:g,name});
- return g;
+function joinRoom(){
+ host=false;
+ const id=document.getElementById("roomInput").value.trim();
+ if(!id)return alert("Nhập mã phòng!");
+ peer=new Peer();
+ peer.on("open",()=>{
+  const conn=peer.connect(id);
+  setupConnection(conn);
+ });
+ peer.on("error",e=>status("Không thể kết nối: "+e.type));
 }
 
-function removeRemote(id){
- const p=remotes.get(id);
- if(p){scene.remove(p.group);remotes.delete(id);}
-}
-
-function updateHUD(){
- $('health').textContent='❤️ '+hp+' HP';
- $('ammo').textContent='🔫 '+ammo+' / 5'+(reloading?' · Đang nạp':'');
- $('players').textContent='Người chơi: '+(remotes.size+1);
-}
-
-function say(message){
- $('notice').textContent=message;
- setTimeout(()=>{if($('notice').textContent===message)$('notice').textContent=''},1800);
-}
-
-async function joinGame(){
- const url=$('url').value.trim();
- const key=$('key').value.trim();
- nickname=$('nickname').value.trim()||'Player';
- room=$('room').value.trim().toUpperCase()||'PHONG1';
-
- if(!url||!key){
-  $('status').textContent='Bạn cần nhập Supabase URL và anon key.';
-  return;
- }
- $('join').disabled=true;
- $('status').textContent='Đang kết nối...';
-
- try{
-  db=createClient(url,key);
-  channel=db.channel('awm-room-'+room,{
-   config:{broadcast:{self:false},presence:{key:myId}}
-  });
-
-  channel.on('broadcast',{event:'state'},({payload})=>{
-   if(!payload||payload.id===myId)return;
-   let p=remotes.get(payload.id);
-   if(!p)makeRemote(payload.id,payload.name);
-   p=remotes.get(payload.id);
-   p.group.position.set(payload.x,0,payload.z);
-   p.group.rotation.y=payload.yaw;
-  });
-
-  channel.on('broadcast',{event:'shot'},({payload})=>{
-   if(payload?.target===myId){
-    hp=Math.max(0,hp-25);
-    updateHUD();
-    if(hp===0){
-     say('Bạn đã bị hạ! Đang hồi sinh...');
-     setTimeout(()=>{
-      hp=100;
-      camera.position.set(0,2,8);
-      updateHUD();
-     },2500);
-    }
+function setupConnection(conn){
+ conn.on("open",()=>{
+  connections[conn.peer]=conn;
+  if(!playing)startGame();
+  broadcast({type:"join",id:myId});
+ });
+ conn.on("data",data=>{
+  if(data.type==="state"){
+   players[data.id]=data.player;
+  }
+  if(data.type==="join"){
+   broadcast({type:"state",id:myId,player});
+  }
+  if(data.type==="shot"){
+   if(data.target===myId){
+    hp=Math.max(0,hp-35);
+    if(hp===0)status("Bạn đã bị hạ!");
    }
-  });
-
-  channel.on('presence',{event:'leave'},({leftPresences})=>{
-   for(const p of leftPresences)removeRemote(p.id);
-   updateHUD();
-  });
-
-  const result=await channel.subscribe();
-  if(result!=='SUBSCRIBED')throw new Error('Không thể đăng ký phòng: '+result);
-
-  await channel.track({id:myId,name:nickname});
-  $('menu').style.display='none';
-  $('room').textContent='PHÒNG: '+room;
-  playing=true;
-  renderer.domElement.requestPointerLock();
-  say('Chào mừng '+nickname+'!');
-  updateHUD();
- }catch(e){
-  $('status').textContent='Lỗi kết nối: '+e.message;
-  $('join').disabled=false;
- }
+  }
+  if(data.type==="respawn"){
+   if(data.id===myId)hp=100;
+  }
+ });
+ conn.on("close",()=>delete connections[conn.peer]);
 }
-$('join').onclick=joinGame;
 
-document.addEventListener('pointerlockchange',()=>{
- if(playing&&document.pointerLockElement!==renderer.domElement){
-  playing=false;
-  $('menu').style.display='flex';
-  $('join').disabled=false;
- }
-});
-
-document.addEventListener('mousemove',e=>{
- if(!playing)return;
- yaw-=e.movementX*.002;
- pitch-=e.movementY*.002;
- pitch=Math.max(-1.35,Math.min(1.35,pitch));
- camera.rotation.order='YXZ';
- camera.rotation.set(pitch,yaw,0);
-});
-
-document.addEventListener('keydown',e=>{
- keys[e.code]=true;
- if(e.code==='KeyR')reload();
-});
-document.addEventListener('keyup',e=>keys[e.code]=false);
-
-document.addEventListener('contextmenu',e=>e.preventDefault());
-document.addEventListener('mousedown',e=>{
- if(!playing)return;
- if(e.button===2){
-  zoom=!zoom;
-  camera.fov=zoom?25:75;
-  camera.updateProjectionMatrix();
-  $('scope').style.display=zoom?'block':'none';
- }
- if(e.button===0)shoot();
-});
-
-function reload(){
- if(reloading||ammo===5)return;
- reloading=true;updateHUD();
- setTimeout(()=>{ammo=5;reloading=false;updateHUD()},1800);
+function broadcast(data){
+ Object.values(connections).forEach(c=>{
+  if(c.open)c.send(data);
+ });
 }
+
+function startGame(){
+ if(playing)return;
+ playing=true;
+ document.getElementById("menu").style.display="none";
+ document.getElementById("game").style.display="block";
+ players[myId]=player;
+ requestAnimationFrame(loop);
+}
+
+function status(t){
+ document.getElementById("status").innerText=t;
+}
+
+document.addEventListener("keydown",e=>{
+ keys[e.key.toLowerCase()]=true;
+ if(e.key.toLowerCase()==="r"&&hp<=0){
+  hp=100;
+  player.x=100+Math.random()*700;
+  player.y=100+Math.random()*350;
+  broadcast({type:"respawn",id:myId});
+ }
+});
+
+document.addEventListener("keyup",e=>{
+ keys[e.key.toLowerCase()]=false;
+});
+
+canvas.addEventListener("mousemove",e=>{
+ const rect=canvas.getBoundingClientRect();
+ mouse.x=(e.clientX-rect.left)*canvas.width/rect.width;
+ mouse.y=(e.clientY-rect.top)*canvas.height/rect.height;
+});
+
+canvas.addEventListener("mousedown",()=>{
+ shoot();
+});
 
 function shoot(){
- const now=performance.now();
- if(now-lastShot<1100||reloading||ammo<=0)return;
- lastShot=now;
- ammo--;updateHUD();
+ if(hp<=0||Date.now()-lastShot<1000)return;
+ lastShot=Date.now();
 
- raycaster.setFromCamera(new THREE.Vector2(0,0),camera);
- const targets=[...remotes.values()].map(p=>p.group);
- const hit=raycaster.intersectObjects(targets,true)[0];
+ let target=null;
+ let best=65;
 
- if(hit){
-  let target=hit.object;
-  while(target.parent&&!remotes.has(target.userData.id)){
-   if(target.parent===scene)break;
-   target=target.parent;
+ for(const id in players){
+  if(id===myId)continue;
+  const p=players[id];
+  if(!p)continue;
+
+  const dx=p.x-player.x;
+  const dy=p.y-player.y;
+  const distance=Math.hypot(dx,dy);
+  const angle=Math.atan2(dy,dx);
+  const diff=Math.abs(Math.atan2(
+   Math.sin(angle-player.angle),
+   Math.cos(angle-player.angle)
+  ));
+
+  if(distance<best&&diff<0.09){
+   best=distance;
+   target=id;
   }
-  for(const [id,p] of remotes){
-   if(p.group===target){
-    channel.send({
-     type:'broadcast',event:'shot',
-     payload:{target:id,from:myId}
-    });
-    say('Đã bắn trúng '+p.name);
-    break;
-   }
-  }
+ }
+
+ if(target){
+  broadcast({type:"shot",target});
+  score++;
+  document.getElementById("score").innerText=score;
  }
 }
 
-function update(){
+function drawPlayer(p,id){
+ ctx.save();
+ ctx.translate(p.x,p.y);
+ ctx.rotate(p.angle||0);
+
+ ctx.fillStyle=id===myId?"#39d9ff":"#ff5656";
+ ctx.beginPath();
+ ctx.arc(0,0,15,0,Math.PI*2);
+ ctx.fill();
+
+ ctx.fillStyle="#111";
+ ctx.fillRect(4,-4,29,8);
+
+ ctx.restore();
+
+ ctx.fillStyle="white";
+ ctx.font="12px Arial";
+ ctx.textAlign="center";
+ ctx.fillText(id===myId?"BẠN":id.slice(0,10),p.x,p.y-23);
+}
+
+function drawMap(){
+ ctx.fillStyle="#344e41";
+ ctx.fillRect(0,0,900,550);
+
+ ctx.strokeStyle="#496753";
+ ctx.lineWidth=2;
+ for(let x=0;x<900;x+=50){
+  ctx.beginPath();
+  ctx.moveTo(x,0);
+  ctx.lineTo(x,550);
+  ctx.stroke();
+ }
+ for(let y=0;y<550;y+=50){
+  ctx.beginPath();
+  ctx.moveTo(0,y);
+  ctx.lineTo(900,y);
+  ctx.stroke();
+ }
+
+ // Chướng ngại vật
+ ctx.fillStyle="#755a3b";
+ [[120,100,100,60],[350,300,110,70],
+  [650,120,100,90],[740,390,80,60]].forEach(a=>{
+  ctx.fillRect(...a);
+ });
+}
+
+function loop(){
  if(!playing)return;
- const speed=keys.ShiftLeft?.19:.12;
- const forward=new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw));
- const right=new THREE.Vector3(Math.cos(yaw),0,-Math.sin(yaw));
- const move=new THREE.Vector3();
- if(keys.KeyW)move.add(forward);
- if(keys.KeyS)move.sub(forward);
- if(keys.KeyD)move.add(right);
- if(keys.KeyA)move.sub(right);
- if(move.length())move.normalize().multiplyScalar(speed);
- camera.position.add(move);
 
- camera.position.x=Math.max(-27,Math.min(27,camera.position.x));
- camera.position.z=Math.max(-27,Math.min(27,camera.position.z));
-
- vy-=.012;
- camera.position.y+=vy;
- if(camera.position.y<1.7){
-  camera.position.y=1.7;vy=0;
+ if(hp>0){
+  if(keys.w||keys.arrowup)player.y-=player.speed;
+  if(keys.s||keys.arrowdown)player.y+=player.speed;
+  if(keys.a||keys.arrowleft)player.x-=player.speed;
+  if(keys.d||keys.arrowright)player.x+=player.speed;
  }
- if(keys.Space&&camera.position.y<=1.71)vy=.22;
 
- playerBody.position.set(camera.position.x,0,camera.position.z);
- playerBody.rotation.y=yaw;
+ player.x=Math.max(20,Math.min(880,player.x));
+ player.y=Math.max(20,Math.min(530,player.y));
+ player.angle=Math.atan2(mouse.y-player.y,mouse.x-player.x);
 
- if(performance.now()-lastSync>80&&channel){
-  lastSync=performance.now();
-  channel.send({
-   type:'broadcast',event:'state',
-   payload:{
-    id:myId,name:nickname,
-    x:camera.position.x,z:camera.position.z,yaw
-   }
-  });
+ players[myId]=player;
+ broadcast({type:"state",id:myId,player});
+
+ drawMap();
+
+ for(const id in players){
+  if(players[id])drawPlayer(players[id],id);
  }
-}
 
-function animate(){
- requestAnimationFrame(animate);
- update();
- renderer.render(scene,camera);
-}
-animate();
+ if(hp<=0){
+  ctx.fillStyle="rgba(0,0,0,.7)";
+  ctx.fillRect(0,0,900,550);
+  ctx.fillStyle="white";
+  ctx.font="35px Arial";
+  ctx.fillText("BẠN ĐÃ BỊ HẠ!",450,260);
+  ctx.font="20px Arial";
+  ctx.fillText("Nhấn R để hồi sinh",450,300);
+ }
 
-window.addEventListener('resize',()=>{
- camera.aspect=innerWidth/innerHeight;
- camera.updateProjectionMatrix();
- renderer.setSize(innerWidth,innerHeight);
-});
+ document.getElementById("hp").innerText=hp;
+ document.getElementById("count").innerText=
+  Object.keys(players).length;
+
+ requestAnimationFrame(loop);
+}
 </script>
 </body>
 </html>
